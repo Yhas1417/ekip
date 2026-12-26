@@ -28,7 +28,7 @@ async function api(method, url, data) {
 }
 const post = (url, data = {}) => api('POST', url, data);
 
-let S = null, view = 'gorevler', filter = 'agac', maxNotif = null, detail = null;
+let S = null, view = 'gorevler', filter = 'agac', maxNotif = null, maxSignup = 0, detail = null;
 const folded = new Set();
 const LABEL = { suggested: 'Öneri', open: 'Ortada', taken: 'Yapılıyor', done: 'Bitti', rejected: 'Reddedildi' };
 const user = (id) => S.users.find((u) => u.id === id);
@@ -107,6 +107,11 @@ async function gate() {
   const who = field('Kullanıcı adı', 'username', { required: true, autocomplete: 'username', autocapitalize: 'none' });
   const pass = (ac) => field(ac === 'new-password' ? 'Parola (en az 8 karakter)' : 'Parola', 'password', { type: 'password', required: true, autocomplete: ac });
   const name = field('Adın', 'name', { required: true, maxlength: 60, autocomplete: 'name' });
+  const signupBox = () => [h('h1', {}, 'Hesap aç'), h('p', {}, `${info.team} ekibine katılmak için başvur. Yönetici onaylayınca giriş yapabilirsin.`),
+    form([name, who, pass('new-password')], 'Başvur', async (v) => {
+      await post('signup', v);
+      $('gate').replaceChildren(h('div', {}, h('h1', {}, 'Başvurun alındı'), h('p', {}, `Yönetici onaylayınca “${v.username.trim().toLowerCase()}” kullanıcı adı ve belirlediğin parolayla giriş yapabilirsin.`), h('div', {}, btn('Giriş ekranına dön', gate))));
+    }), btn('Zaten hesabım var', gate, 'quiet')];
   let box;
   if (info.setup) box = [h('h1', {}, 'Ekibini kur'), h('p', {}, 'İlk hesap Lider olur. Ekibi sonra davet edersin.'),
     form([field('Ekip adı', 'team', { required: true, maxlength: 60 }), name, who, pass('new-password'),
@@ -115,7 +120,8 @@ async function gate() {
     form([name, who, pass('new-password')], 'Ekibe katıl', enter('join', { code })),
     btn('Zaten hesabım var', () => { history.replaceState(null, '', '/'); gate(); }, 'quiet')];
   else box = [h('h1', {}, info.team), form([who, pass('current-password')], 'Giriş yap', enter('login')),
-    h('p', { class: 'soft' }, 'Hesabın yoksa ya da parolanı unuttuysan yöneticine yaz.'), info.recover && btn('Lider parolasını sıfırla', () => recover(info), 'quiet')];
+    btn('Hesap aç', () => $('gate').replaceChildren(h('div', {}, signupBox())), ''),
+    h('p', { class: 'soft' }, 'Parolanı unuttuysan yöneticine yaz.'), info.recover && btn('Lider parolasını sıfırla', () => recover(info), 'quiet')];
   $('gate').replaceChildren(h('div', {}, box));
 }
 
@@ -332,6 +338,20 @@ function editRank(r) {
     top ? h('p', { class: 'soft' }, 'En üst rütbe her zaman bütün yetkilere sahiptir.') : PERMS.map(([k, label]) => check(label, k, !!r?.[k]))],
   'Kaydet', async (v) => { await (r ? api('PATCH', 'ranks/' + r.id, v) : post('ranks', v)); d.close(); refresh(); }));
 }
+function rankPick() {
+  const lower = S.ranks.filter((r) => r.level > S.me.level);
+  if (!lower.length) { toast('Senden düşük rütbe yok. Önce bir rütbe ekle.'); return null; }
+  const pick = h('select', { name: 'rank_id', id: 'f-rank' }, lower.map((r) => h('option', { value: r.id }, `${r.name} (${powers(r).toLocaleLowerCase('tr')})`)));
+  pick.value = (lower.find((r) => r.can_take && !r.can_publish && !r.can_manage) || lower.at(-1)).id;
+  return pick;
+}
+function approve(s) {
+  const pick = rankPick();
+  if (!pick) return;
+  const d = dialog('Hesabı onayla', h('p', {}, `${s.name} (${s.username}) ekibe katılacak.`), form([h('label', {}, 'Rütbesi', pick)], 'Onayla', async (v) => {
+    await post(`signups/${s.id}/approve`, { rank_id: Number(v.rank_id) }); d.close(); refresh();
+  }));
+}
 function rankRows() {
   const lead = S.me.level === 1;
   return [h('div', { class: 'bar ranks' }, h('h2', {}, 'Rütbeler'), lead && btn('Rütbe ekle', () => editRank())),
@@ -343,6 +363,9 @@ function drawPeople() {
   const m = S.me.can_manage;
   $('invite').hidden = !m;
   $('people').replaceChildren(
+    ...(S.signups.length ? [h('div', { class: 'wait' }, h('h2', {}, 'Onay bekleyenler'), S.signups.map((s) => h('div', { class: 'person' },
+      h('div', {}, h('b', {}, s.name), h('div', { class: 'soft' }, `${s.username} · ${when(s.created_at)}`)), btn('Onayla', () => approve(s), 'main'),
+      btn('Reddet', () => ask('Başvuruyu reddet', `${s.name} (${s.username}) ekibe katılamayacak.`, 'Reddet', () => api('DELETE', 'signups/' + s.id, {}), null, 'danger')))))] : []),
     ...S.users.filter((u) => u.active || m).map((u) => h('div', { class: 'person' },
       h('div', {}, h('b', {}, u.name), u.id === S.me.id ? ' (sen)' : '', h('div', { class: 'soft' }, u.username + (u.active ? '' : ' · hesabı kapalı'))),
       outranks(u.level) && u.active ? rankSelect(u) : h('span', { class: 'tag' }, u.rank),
@@ -369,9 +392,9 @@ function showInvite(code) {
 // --- Çerçeve ---
 const VIEWS = [['gorevler', 'Görevler'], ['sohbet', 'Sohbet'], ['bildirimler', 'Bildirimler'], ['ekip', 'Ekip']];
 function drawNav() {
-  const n = { sohbet: S.unread, bildirimler: S.unseen };
+  const n = { sohbet: S.unread, bildirimler: S.unseen, ekip: S.signups.length }, sum = S.unread + S.unseen + S.signups.length;
   $('nav').replaceChildren(...VIEWS.map(([id, label]) => h('button', { type: 'button', 'aria-current': view === id && 'page', onclick: () => { location.hash = id; } }, label, badge(n[id]))));
-  document.title = (S.unread + S.unseen ? `(${S.unread + S.unseen}) ` : '') + S.team;
+  document.title = (sum ? `(${sum}) ` : '') + S.team;
 }
 function route() {
   if (!S) return;
@@ -392,6 +415,8 @@ async function refresh() {
     S = await api('GET', 'state');
     const top = S.notifs[0]?.id || 0;
     if (maxNotif !== null) S.notifs.filter((n) => n.id > maxNotif && !n.seen && n.task_id !== detail?.id).slice(0, 1).forEach((n) => toast(sayNotif(n), () => showTask(n.task_id)));
+    const last = S.signups.at(-1);
+    if (last && last.id > maxSignup) { if (maxNotif !== null) toast(`${last.name} hesap açmak istiyor`, () => { location.hash = 'ekip'; }); maxSignup = last.id; }
     maxNotif = Math.max(maxNotif || 0, top);
     // Klavye odağı, liste yeniden çizilince kaybolmasın.
     const a = document.activeElement, box = a?.closest?.('#tasks,#people,#notifs,#filters,#nav'), i = box ? [...box.querySelectorAll('button,input,select')].indexOf(a) : -1;
@@ -403,11 +428,9 @@ async function refresh() {
 $('new').onclick = () => editTask();
 $('search').oninput = drawTasks;
 $('invite').onclick = () => {
-  const lower = S.ranks.filter((r) => r.level > S.me.level);
-  if (!lower.length) return toast('Senden düşük rütbe yok. Önce bir rütbe ekle.');
-  const pick = h('select', { name: 'rank_id', id: 'f-rank' }, lower.map((r) => h('option', { value: r.id }, `${r.name} (${powers(r).toLocaleLowerCase('tr')})`)));
-  pick.value = (lower.find((r) => r.can_take && !r.can_publish && !r.can_manage) || lower.at(-1)).id;
-  const d = dialog('Ekibe davet et', form([h('label', {}, 'Katılanların rütbesi', pick),
+  const pick = rankPick();
+  if (!pick) return;
+  const d = dialog('Ekibe davet et', h('p', { class: 'soft' }, 'Bu bağlantıyla gelenler onay beklemeden katılır.'), form([h('label', {}, 'Katılanların rütbesi', pick),
     h('p', { class: 'soft' }, 'Rütbeyi sonra kişi kişi değiştirebilirsin.')], 'Bağlantı oluştur', async (v) => {
     const r = await post('invites', { rank_id: Number(v.rank_id) }); d.close(); refresh(); showInvite(r.code);
   }));

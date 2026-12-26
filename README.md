@@ -45,6 +45,13 @@ Görev eklerken bir ya da daha fazla rütbe seçilirse görevi yalnızca o rütb
 
 Alt görevler bitmeden üst görev bitirilemez.
 
+## Üyelik
+
+- **Hesap aç:** İsteyen giriş ekranından başvurur. Yöneten biri **Ekip** bölümünde rütbe seçip onaylayana kadar giriş yapamaz.
+- **Davet et:** Bu bağlantıyla gelenler onay beklemeden, seçilen rütbeyle katılır.
+
+
+
 ## Farklı yerlerden kullanım (sunucu)
 
 Ubuntu 24.04 kurulu, genel IP adresi olan boş bir sunucuda root olarak çalıştır:

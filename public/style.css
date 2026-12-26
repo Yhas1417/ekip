@@ -89,3 +89,4 @@ dialog .stack{display:grid;gap:18px}dialog .msgs{max-height:300px;flex:none}
 .person select.rank{width:auto}.bar.ranks{margin:36px 0 12px}
 @media(max-width:760px){#toasts button{padding:8px 14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 fieldset{border:1px solid var(--line);border-radius:6px;padding:8px 14px 6px;margin:0}legend{font-weight:500;padding:0 6px}.picks{gap:0 22px}
+.wait{background:light-dark(#fffbd1,#37340f);border-radius:8px;padding:16px 16px 4px;margin-bottom:24px}.wait h2{margin-bottom:8px}

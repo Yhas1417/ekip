@@ -17,7 +17,7 @@ const state = async (n) => (await call(n, 'GET', 'state')).b;
 const add = async (n, title, parent_id) => (await call(n, 'POST', 'tasks', { title, parent_id })).b.id;
 const act = async (n, id, a, d) => (await call(n, 'POST', `tasks/${id}/${a}`, d)).s;
 const status = async (id) => (await state('ada')).tasks.find((t) => t.id === id)?.status;
-const rank_ = async (name) => (await state('ada')).ranks.find((r) => r.name === name)?.id;
+const rank_ = async (name) => (await state('ada')).ranks.find((r) => r.name === name || (name === 'Başkan' && r.level === 1))?.id;
 before(async () => {
   const cwd = import.meta.dirname;
   if (CF) {
@@ -121,6 +121,33 @@ test('göreve atanan rütbeler', async () => {
   assert.equal((await call('ada', 'DELETE', `ranks/${g}`)).s, 200); assert.deepEqual((await T(id)).ranks, [uye, g]);
   assert.ok((await call('ada', 'GET', 'backup')).b.tables.task_ranks.length >= 3);
 });
+test('hesap açma onaya bağlıdır', async () => {
+  const p = { password: 'gizli-parola' }, up = (w, d) => call(w, 'POST', 'signup', { ...p, ...d });
+  const login = (w, password = p.password) => call(w, 'POST', 'login', { username: w, password });
+  assert.equal((await up('naz', { name: 'Naz', username: 'naz', rank_id: 1 })).s, 200);
+  assert.equal(who.naz, undefined);
+  assert.equal((await up('x', { name: 'N', username: 'naz' })).s, 409);
+  assert.equal((await up('x', { name: 'A', username: 'ada' })).s, 409);
+  assert.equal((await up('x', { name: 'A', username: 'kisa', password: '123' })).s, 400);
+  assert.equal((await login('naz')).s, 403);
+  assert.equal((await login('naz', 'yanlis-parola')).s, 401);
+  assert.equal((await call('naz', 'GET', 'state')).s, 401);
+  assert.deepEqual((await state('can')).signups, []);
+  const s = (await state('ada')).signups; assert.equal(s.length, 1); assert.ok(!('pass' in s[0]));
+  const ok = async (w, name) => (await call(w, 'POST', `signups/${s[0].id}/approve`, { rank_id: await rank_(name) })).s;
+  assert.equal(await ok('can', 'Aday'), 403);
+  assert.equal((await call('can', 'DELETE', `signups/${s[0].id}`)).s, 403);
+  assert.equal(await ok('ada', 'Başkan'), 403);
+  assert.equal(await ok('ada', 'Yönetici'), 200);
+  assert.equal(await ok('ada', 'Yönetici'), 404);
+  assert.equal((await login('naz')).s, 200);
+  assert.equal((await state('naz')).me.rank, 'Yönetici');
+  // Yönetici kendi rütbesini veremez; reddedilen giremez
+  await up('x', { name: 'Red', username: 'red' }); const r = (await state('naz')).signups[0];
+  assert.equal((await call('naz', 'POST', `signups/${r.id}/approve`, { rank_id: await rank_('Yönetici') })).s, 403);
+  assert.equal((await call('naz', 'DELETE', `signups/${r.id}`)).s, 200);
+  assert.equal((await login('red')).s, 401);
+});
 test('mesajlar ve okunmamış sayısı', async () => {
   await call('can', 'POST', 'messages', { body: '<b>selam</b>' });
   const s = await state('ece'); assert.equal(s.unread, 1); assert.equal((await state('can')).unread, 0);
@@ -199,7 +226,7 @@ test('canlı bağlantı: değişiklik duyurulur, oturumsuz ve başka siteden ba�
 test('yedek yalnızca Lider tarafından alınır; dolu kuruluma yüklenemez', async () => {
   assert.equal((await call('oya', 'GET', 'backup')).s, 403);
   const { b } = await call('ada', 'GET', 'backup');
-  assert.ok(b.tables.tasks.length && b.tables.users.length === 4 && !b.tables.sessions);
+  assert.ok(b.tables.tasks.length && b.tables.users.length === 5 && !b.tables.sessions);
   assert.equal((await call('', 'POST', 'restore', { code, backup: b })).s, 409);
   const r = await call('kurtar', 'POST', 'recover', { code, username: 'ada', password: 'yepyeni-parola' });
   assert.equal(r.s, CF ? 200 : 404);

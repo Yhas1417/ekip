@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass TEXT NOT NULL,
   rank_id INTEGER REFERENCES ranks(id),
   active INTEGER NOT NULL DEFAULT 1, last_read INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+-- Onay bekleyen hesaplar; onaylanınca users tablosuna geçer.
+CREATE TABLE IF NOT EXISTS signups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pass TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invites (
@@ -287,6 +290,7 @@ function state(me) {
     notifs,
     unread: get('SELECT count(*) n FROM (SELECT 1 FROM messages WHERE task_id IS NULL AND id>? AND user_id<>? LIMIT 100)', me.last_read, me.id).n,
     unseen: notifs.filter((n) => !n.seen).length,
+    signups: me.can_manage ? all('SELECT id,username,name,created_at FROM signups ORDER BY id') : [],
     invites: me.can_manage ? all('SELECT i.*, r.name rank FROM invites i JOIN ranks r ON r.id=i.rank_id WHERE i.expires>? AND r.level>? ORDER BY i.expires', Date.now(), me.level) : [],
   };
 }
@@ -301,9 +305,13 @@ function cookie(ctx, value, age) {
   const secure = ctx.secure ? '; Secure' : '';
   ctx.headers.set('Set-Cookie', `meydan=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${secure}`);
 }
+function freeName(v) {
+  const name = username(v);
+  need(!get('SELECT 1 x FROM users WHERE username=? UNION ALL SELECT 1 FROM signups WHERE username=?', name, name), 409, 'Bu kullanıcı adı alınmış.');
+  return name;
+}
 function addUser(b, pass, rankId) {
-  const name = username(b.username);
-  need(!get('SELECT 1 x FROM users WHERE username=?', name), 409, 'Bu kullanıcı adı alınmış.');
+  const name = freeName(b.username);
   // Yeni üye, katılmadan önceki sohbeti okunmamış görmesin.
   const last = get('SELECT coalesce(max(id),0) n FROM messages').n;
   return run('INSERT INTO users (username,name,pass,rank_id,last_read,created_at) VALUES (?,?,?,?,?,?)',
@@ -356,10 +364,24 @@ const open = {
     const key = name + '|' + ctx.ip;
     throttle(key);
     const u = get('SELECT * FROM users WHERE username=?', name);
-    const ok = await checkPass(String(b.password || '').slice(0, 200), u ? u.pass : DUMMY);
+    const waiting = !u && get('SELECT pass FROM signups WHERE username=?', name);
+    const ok = await checkPass(String(b.password || '').slice(0, 200), (u || waiting)?.pass || DUMMY);
+    need(!(ok && waiting), 403, 'Hesabın henüz onaylanmadı. Yöneticin onaylayınca giriş yapabilirsin.');
     need(ok && u && u.active, 401, 'Kullanıcı adı veya parola yanlış.');
     quiet('DELETE FROM tries WHERE key=?', key);
     login(ctx, u.id);
+  },
+  'POST /api/signup': async (ctx, b) => {
+    throttle('signup|' + ctx.ip);
+    const check = () => {
+      need(hasUsers(), 409, 'Ekip henüz kurulmamış.');
+      need(get('SELECT count(*) n FROM signups').n < 100, 429, 'Şu anda çok fazla bekleyen başvuru var. Daha sonra dene.');
+      return [freeName(b.username), text(b.name, 60, 'Ad')];
+    };
+    check();
+    const pass = await hashPass(password(b.password));
+    quiet('INSERT INTO signups (username,name,pass,created_at) VALUES (?,?,?,?)', ...check(), pass, Date.now());
+    live.broadcast();
   },
   'POST /api/join': async (ctx, b) => {
     throttle('join|' + ctx.ip);
@@ -378,6 +400,11 @@ const open = {
 const manage = (me) => need(me.can_manage, 403, 'Rütben bu işleme yetmiyor.');
 const lead = (me) => need(me.level === 1, 403, 'Rütbeleri yalnızca en üst rütbe düzenleyebilir.');
 const outranks = (me, level) => me.can_manage && (me.level === 1 || level > me.level);
+function signup(id) {
+  const s = get('SELECT * FROM signups WHERE id=?', id);
+  need(s, 404, 'Bu başvuru bulunamadı; başka biri yanıtlamış olabilir.');
+  return s;
+}
 function rankOf(id) {
   const r = validId(id) && get('SELECT * FROM ranks WHERE id=?', id);
   need(r, 404, 'Rütbe bulunamadı.');
@@ -457,6 +484,19 @@ const secured = {
     if (validId(b.notif)) quiet('UPDATE notifs SET seen=1 WHERE user_id=? AND id<=?', me.id, b.notif);
     if (validId(b.task)) quiet('UPDATE notifs SET seen=1 WHERE user_id=? AND task_id=?', me.id, b.task);
   },
+  'POST /api/signups/:id/approve': ({ me, id }, b) => {
+    manage(me);
+    const s = signup(id), r = rankOf(b.rank_id);
+    need(r.level > me.level, 403, 'Yalnızca kendi rütbenden düşük bir rütbe verebilirsin.');
+    tx(() => { quiet('DELETE FROM signups WHERE id=?', id); addUser(s, s.pass, r.id); });
+    live.broadcast();
+  },
+  'DELETE /api/signups/:id': ({ me, id }) => {
+    manage(me);
+    signup(id);
+    quiet('DELETE FROM signups WHERE id=?', id);
+    live.broadcast();
+  },
   'POST /api/invites': ({ me }, b) => {
     manage(me);
     const r = rankOf(b.rank_id);
@@ -526,7 +566,7 @@ function done(result) { live.broadcast(); return result; }
 function match(method, pathname) {
   const direct = `${method} ${pathname}`;
   if (Object.hasOwn(secured, direct)) return { fn: secured[direct] };
-  const m = pathname.match(/^\/api\/(tasks|messages|users|ranks)\/(\d+)(?:\/([a-z]+))?$/);
+  const m = pathname.match(/^\/api\/(tasks|messages|users|ranks|signups)\/(\d+)(?:\/([a-z]+))?$/);
   if (!m) return null;
   const base = `${method} /api/${m[1]}/:id`;
   const key = !m[3] ? base : m[1] === 'tasks' ? `${base}/:action` : `${base}/${m[3]}`;
