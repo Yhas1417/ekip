@@ -16,7 +16,7 @@ const act = async (n, id, a, d) => (await call(n, 'POST', `tasks/${id}/${a}`, d)
 const status = async (id) => (await state('ada')).tasks.find((t) => t.id === id)?.status;
 const rank_ = async (name) => (await state('ada')).ranks.find((r) => r.name === name)?.id;
 before(async () => {
-  proc = spawn(process.execPath, ['server.js'], { cwd: __dirname, env: { ...process.env, PORT, DATA_DIR: dir } });
+  proc = spawn(process.execPath, ['server.js'], { cwd: __dirname, env: { ...process.env, PORT, DATA_DIR: dir, TRUST_PROXY: '1' } });
   code = await new Promise((ok) => { let s = ''; proc.stdout.on('data', (d) => { s += d; const m = /kodu:\s+(\w+)/.exec(s); if (m) ok(m[1]); }); });
   const p = { password: 'gizli-parola' };
   assert.equal((await call('ada', 'POST', 'setup', { ...p, team: 'Ekip', name: 'Ada', username: 'ada', code: 'x' })).s, 403);
@@ -120,4 +120,10 @@ test('bozuk girdiler ve deneme sınırı', async () => {
   assert.equal((await call('ada', 'POST', 'tasks', { title: 'a' }, { 'Content-Type': 'text/plain' })).s, 415);
   let last; for (let i = 0; i < 11; i++) last = (await call('', 'POST', 'login', { username: 'oya', password: 'yanlis' })).s;
   assert.equal(last, 429);
+});
+test('vekil arkasında deneme sınırı kişiye özeldir', async () => {
+  const join = async (ip) => (await call('', 'POST', 'join', { code: 'yok' }, { 'X-Forwarded-For': '9.9.9.9, ' + ip })).s;
+  let last; for (let i = 0; i < 11; i++) last = await join('10.0.0.1');
+  assert.equal(last, 429);
+  assert.equal(await join('10.0.0.2'), 403);
 });

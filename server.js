@@ -10,6 +10,8 @@ const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
+// Yalnızca öndeki vekil (Caddy vb.) X-Forwarded-For başlığını kendisi yazıyorsa 1 yap.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const DAY = 86400000;
 const SESSION_MS = 30 * DAY;
 
@@ -520,7 +522,7 @@ async function handle(req, res) {
     return res.end(fs.readFileSync(file));
   }
   res.setHeader('Cache-Control', 'no-store');
-  const ctx = { req, res, url, ip: req.socket.remoteAddress };
+  const ctx = { req, res, url, ip: (TRUST_PROXY && (req.headers['x-forwarded-for'] || '').split(',').pop().trim()) || req.socket.remoteAddress };
   const key = `${req.method} ${url.pathname}`;
   let fn = Object.hasOwn(open, key) ? open[key] : null;
   if (!fn) {

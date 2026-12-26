@@ -29,19 +29,26 @@ Hazır rütbeler, üstten alta:
 
 Alt görevler bitmeden üst görev bitirilemez.
 
-## Farklı yerlerden kullanım
+## Farklı yerlerden kullanım (sunucu)
 
-Ekip aynı ağda değilse programı bir sunucuda çalıştır. Önüne **HTTPS** sağlayan bir vekil (Caddy, nginx vb.) koy;
-vekil `X-Forwarded-Proto` başlığını iletmeli. HTTPS olmadan internete açma: parolalar şifrelenmeden gider.
+Ubuntu 24.04 kurulu, genel IP adresi olan boş bir sunucuda root olarak çalıştır:
 
-    docker build -t meydan .
-    docker run -d --restart unless-stopped -p 127.0.0.1:3000:3000 -v meydan-veri:/data meydan
+    curl -fsSL https://raw.githubusercontent.com/Yhas1417/ekip/main/kur.sh -o kur.sh && bash kur.sh
 
-Ayarlar: `PORT` (3000), `DATA_DIR` (`data`).
+Betik Docker'ı kurar, HTTPS sertifikasını alır, sonunda adresi ve kurulum kodunu yazar.
+Kendi alan adın varsa A kaydını sunucuya yönlendir ve `bash kur.sh gorev.ornek.com` çalıştır;
+yoksa sunucunun IP'sinden ücretsiz bir `sslip.io` adresi kullanılır.
+80 ve 443 numaralı portlar açık olmalı.
+
+- Güncelleme: aynı komutu yeniden çalıştır. Veriler ve adres korunur.
+- Yedek (sunucuda, `/opt/meydan` içinde): `docker compose stop app && docker compose cp app:/data ./yedek && docker compose start app`
+- Parola sıfırlama: `docker compose exec app node server.js --parola kullaniciadi`
+
+Ayarlar: `PORT` (3000), `DATA_DIR` (`data`), `TRUST_PROXY` (vekil arkasında `1`).
 
 ## Yedek ve parola
 
-- Bütün veri `data` klasöründedir. Yedek için programı kapatıp klasörü kopyala.
+- Kendi bilgisayarında bütün veri `data` klasöründedir. Yedek için programı kapatıp klasörü kopyala.
 - Lider parolası unutulursa: `node server.js --parola kullaniciadi`
 
 Test: `npm test`
