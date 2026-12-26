@@ -6,6 +6,15 @@ KLASOR=/opt/meydan
 
 main() {
   [ "$(id -u)" = 0 ] || { echo "Root olarak çalıştır: sudo bash kur.sh"; exit 1; }
+  # Sunucuda başka siteler varsa hiçbir şey kurmadan dur (kendi Caddy'miz çalışıyorsa sorun yok).
+  if ! { [ -f "$KLASOR/compose.yaml" ] && [ -f "$KLASOR/.env" ] && (cd "$KLASOR" && docker compose ps -q --status running caddy 2>/dev/null | grep -q .); }; then
+    local dolu; dolu=$(ss -Hltnp '( sport = :80 or sport = :443 )')
+    if [ -n "$dolu" ]; then
+      echo "80 veya 443 portunu başka bir program kullanıyor. Mevcut siteler bozulmasın diye durdum; hiçbir şey değişmedi."
+      echo "$dolu"
+      exit 1
+    fi
+  fi
   echo "Gerekli programlar kuruluyor..."
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq

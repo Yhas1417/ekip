@@ -38,7 +38,7 @@ Ubuntu 24.04 kurulu, genel IP adresi olan boş bir sunucuda root olarak çalış
 Betik Docker'ı kurar, HTTPS sertifikasını alır, sonunda adresi ve kurulum kodunu yazar.
 Kendi alan adın varsa A kaydını sunucuya yönlendir ve `bash kur.sh gorev.ornek.com` çalıştır;
 yoksa sunucunun IP'sinden ücretsiz bir `sslip.io` adresi kullanılır.
-80 ve 443 numaralı portlar açık olmalı.
+80 ve 443 numaralı portlar açık olmalı. Bu portları başka bir site kullanıyorsa betik hiçbir şey değiştirmeden durur.
 
 - Güncelleme: aynı komutu yeniden çalıştır. Veriler ve adres korunur.
 - Yedek (sunucuda, `/opt/meydan` içinde): `docker compose stop app && docker compose cp app:/data ./yedek && docker compose start app`
