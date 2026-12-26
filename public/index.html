@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meydan</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="gate" hidden></main>
+<div id="app" hidden>
+  <header>
+    <strong id="team"></strong>
+    <nav id="nav" aria-label="Bölümler"></nav>
+    <button id="account" class="quiet"></button>
+  </header>
+  <p id="offline" role="status" hidden>Bağlantı koptu. Yeniden bağlanılıyor…</p>
+  <div id="views">
+    <section id="v-gorevler">
+      <div class="bar"><h1>Görevler</h1><button id="new" class="main"></button></div>
+      <div class="tools"><div id="filters" role="group" aria-label="Süzgeç"></div><input id="search" type="search" placeholder="Görev ara" aria-label="Görev ara"></div>
+      <div id="tasks"></div>
+    </section>
+    <section id="v-sohbet"><h2>Ekip sohbeti</h2><div id="chat"></div></section>
+    <section id="v-bildirimler"><h1>Bildirimler</h1><div id="notifs"></div></section>
+    <section id="v-ekip"><div class="bar"><h1>Ekip</h1><button id="invite" class="main">Davet et</button></div><div id="people"></div></section>
+  </div>
+</div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

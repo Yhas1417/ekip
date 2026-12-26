@@ -1,0 +1,123 @@
+'use strict';
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const PORT = 3977, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meydan-'));
+let proc, code; const who = {};
+async function call(name, method, url, data, raw = {}) {
+  const r = await fetch(`http://localhost:${PORT}/api/${url}`, { method, headers: { 'Content-Type': 'application/json', Cookie: who[name] || '', ...raw }, body: method === 'GET' ? undefined : JSON.stringify(data || {}) });
+  const c = r.headers.get('set-cookie'); if (c && name) who[name] = c.split(';')[0];
+  return { s: r.status, b: await r.json() };
+}
+const state = async (n) => (await call(n, 'GET', 'state')).b;
+const add = async (n, title, parent_id) => (await call(n, 'POST', 'tasks', { title, parent_id })).b.id;
+const act = async (n, id, a, d) => (await call(n, 'POST', `tasks/${id}/${a}`, d)).s;
+const status = async (id) => (await state('ada')).tasks.find((t) => t.id === id)?.status;
+const rank_ = async (name) => (await state('ada')).ranks.find((r) => r.name === name)?.id;
+before(async () => {
+  proc = spawn(process.execPath, ['server.js'], { cwd: __dirname, env: { ...process.env, PORT, DATA_DIR: dir } });
+  code = await new Promise((ok) => { let s = ''; proc.stdout.on('data', (d) => { s += d; const m = /kodu:\s+(\w+)/.exec(s); if (m) ok(m[1]); }); });
+  const p = { password: 'gizli-parola' };
+  assert.equal((await call('ada', 'POST', 'setup', { ...p, team: 'Ekip', name: 'Ada', username: 'ada', code: 'x' })).s, 403);
+  assert.equal((await call('ada', 'POST', 'setup', { ...p, team: 'Ekip', name: 'Ada', username: 'ada', code })).s, 200);
+  for (const [u, rank] of [['can', 'Üye'], ['ece', 'Üye'], ['oya', 'Aday']]) {
+    const i = await call('ada', 'POST', 'invites', { rank_id: await rank_(rank) });
+    assert.equal((await call(u, 'POST', 'join', { ...p, name: u, username: u, code: i.b.code, rank_id: 1 })).s, 200);
+  }
+});
+after(() => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('davetle katılan kendine yetki veremez', async () => {
+  const me = (await state('can')).me;
+  assert.deepEqual([me.can_publish, me.can_take, me.can_manage], [false, true, false]);
+  assert.equal((await call('can', 'PATCH', `users/${me.id}`, { rank_id: 1 })).s, 403);
+  assert.equal((await call('can', 'POST', 'invites', { rank_id: 5 })).s, 403);
+  assert.equal((await call('yok', 'GET', 'state')).s, 401);
+});
+test('yetkisiz önerir, yetkili onaylar, alınır, biter ve bildirilir', async () => {
+  const id = await add('oya', 'Afiş');
+  assert.equal(await status(id), 'suggested');
+  assert.equal(await act('can', id, 'approve'), 403);
+  assert.equal(await act('can', id, 'take'), 409);
+  assert.equal(await act('ada', id, 'approve'), 200);
+  assert.equal(await act('oya', id, 'take'), 403);
+  const both = await Promise.all([act('can', id, 'take'), act('ece', id, 'take')]);
+  assert.deepEqual(both.sort(), [200, 409]);
+  const owner = (await state('can')).tasks.find((t) => t.id === id).assignee === (await state('can')).me.id ? 'can' : 'ece';
+  assert.equal(await act('ada', id, 'done'), 409);
+  assert.equal(await act(owner, id, 'done', { note: 'bastırdım' }), 200);
+  for (const n of ['ada', 'oya']) assert.ok((await state(n)).notifs.some((x) => x.kind === 'done' && x.text === 'bastırdım'));
+  assert.equal(await act(owner, id, 'reopen'), 403);
+  assert.equal(await act('ada', id, 'reopen', { note: 'eksik' }), 200);
+  assert.equal(await status(id), 'taken');
+});
+test('ağaç kuralları', async () => {
+  const a = await add('ada', 'Üst'), b = await add('ada', 'Alt', a), c = await add('ada', 'Alt alt', b);
+  const edit = (id, parent_id) => call('ada', 'PATCH', `tasks/${id}`, { title: 'x', parent_id });
+  assert.equal((await edit(a, c)).s, 409);
+  assert.equal((await edit(a, a)).s, 409);
+  await act('can', a, 'take');
+  assert.equal(await act('can', a, 'done'), 409);
+  for (const id of [c, b]) { await act('can', id, 'take'); assert.equal(await act('can', id, 'done'), 200); }
+  assert.equal(await act('can', a, 'done'), 200);
+  assert.equal((await call('ada', 'POST', 'tasks', { title: 'geç', parent_id: a })).s, 409);
+  assert.equal(await act('ada', c, 'reopen'), 409);
+  const s = await add('can', 'Öneri'), s2 = await add('can', 'Alt öneri', s);
+  assert.equal(await act('ada', s2, 'approve'), 409);
+  assert.equal(await act('ada', s, 'reject'), 200);
+  assert.equal(await status(s2), 'rejected');
+  assert.equal((await call('can', 'DELETE', `tasks/${a}`)).s, 403);
+  assert.equal((await call('ada', 'DELETE', `tasks/${a}`)).s, 200);
+  assert.equal(await status(c), undefined);
+});
+test('mesajlar ve okunmamış sayısı', async () => {
+  await call('can', 'POST', 'messages', { body: '<b>selam</b>' });
+  const s = await state('ece'); assert.equal(s.unread, 1); assert.equal((await state('can')).unread, 0);
+  const m = (await call('ece', 'GET', 'messages')).b.at(-1);
+  assert.equal((await call('ece', 'DELETE', `messages/${m.id}`)).s, 403);
+  await call('ece', 'POST', 'read', { message: m.id }); assert.equal((await state('ece')).unread, 0);
+});
+test('rütbe sırası: yönetici kendinden üsttekine ve dengine dokunamaz', async () => {
+  const [ada, can, oya] = await Promise.all(['ada', 'can', 'oya'].map(async (n) => (await state(n)).me.id));
+  const yon = await rank_('Yönetici'), uye = await rank_('Üye'), aday = await rank_('Aday');
+  const set = async (n, id, d) => (await call(n, 'PATCH', `users/${id}`, d)).s;
+  assert.equal(await set('ada', can, { rank_id: yon }), 200);
+  assert.equal(await set('can', oya, { rank_id: uye }), 200);
+  for (const [id, d] of [[oya, { rank_id: yon }], [oya, { rank_id: 1 }], [can, { rank_id: 1 }], [ada, { rank_id: aday }], [ada, { active: false }]]) assert.equal(await set('can', id, d), 403);
+  assert.equal((await call('can', 'POST', `users/${ada}/password`, { password: 'ele-gecirme' })).s, 403);
+  assert.equal((await call('can', 'POST', 'invites', { rank_id: yon })).s, 403);
+  assert.equal((await call('can', 'POST', 'ranks', { name: 'Kral', can_manage: true })).s, 403);
+  assert.equal((await call('can', 'PATCH', `ranks/${yon}`, { name: 'x' })).s, 403);
+  assert.equal(await set('ada', can, { rank_id: uye }), 200);
+  assert.equal(await set('ada', oya, { rank_id: aday }), 200);
+});
+test('rütbe ekleme, sıralama, silme', async () => {
+  const s = async (m, u, d) => (await call('ada', m, u, d)).s;
+  assert.equal(await s('POST', 'ranks', { name: 'Usta', can_take: true }), 200);
+  assert.equal(await s('POST', 'ranks', { name: 'Usta' }), 409);
+  const id = await rank_('Usta');
+  assert.equal(await s('POST', `ranks/${id}/up`), 200);
+  assert.deepEqual((await state('ada')).ranks.map((r) => r.name), ['Lider', 'Yönetici', 'Sorumlu', 'Üye', 'Usta', 'Aday']);
+  assert.equal(await s('POST', `ranks/${await rank_('Yönetici')}/up`), 409);
+  assert.equal(await s('DELETE', `ranks/${id}`), 200);
+  assert.equal(await s('DELETE', `ranks/${await rank_('Üye')}`), 409);
+  assert.equal(await s('DELETE', 'ranks/1'), 409);
+  await s('PATCH', 'ranks/1', { name: 'Başkan', can_manage: false });
+  assert.equal((await state('ada')).me.can_manage, true);
+});
+test('hesap kapatılınca oturum biter, görevi ortaya döner; son yönetici korunur', async () => {
+  const id = await add('ada', 'Kalan'); await act('ece', id, 'take');
+  const ece = (await state('ece')).me.id, ada = (await state('ada')).me.id;
+  assert.equal((await call('ada', 'PATCH', `users/${ada}`, { rank_id: await rank_('Üye') })).s, 409);
+  assert.equal((await state('ada')).me.can_manage, true);
+  assert.equal((await call('ada', 'PATCH', `users/${ece}`, { active: false })).s, 200);
+  assert.equal((await call('ece', 'GET', 'state')).s, 401);
+  assert.equal(await status(id), 'open');
+});
+test('bozuk girdiler ve deneme sınırı', async () => {
+  for (const d of [{}, { title: 5 }, { title: 'a', due: '2026-02-31' }, { title: 'a', parent_id: 'x' }, { title: 'a', parent_id: 9999 }]) assert.equal((await call('ada', 'POST', 'tasks', d)).s, 400);
+  assert.equal((await call('ada', 'POST', 'tasks', { title: 'a' }, { 'Content-Type': 'text/plain' })).s, 415);
+  let last; for (let i = 0; i < 11; i++) last = (await call('', 'POST', 'login', { username: 'oya', password: 'yanlis' })).s;
+  assert.equal(last, 429);
+});
