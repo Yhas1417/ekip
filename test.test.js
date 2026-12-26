@@ -86,6 +86,41 @@ test('ağaç kuralları', async () => {
   assert.equal((await call('ada', 'DELETE', `tasks/${a}`)).s, 200);
   assert.equal(await status(c), undefined);
 });
+test('göreve atanan rütbeler', async () => {
+  const [uye, sorumlu, aday] = await Promise.all(['Üye', 'Sorumlu', 'Aday'].map(rank_));
+  const mk = async (ranks, n = 'ada') => call(n, 'POST', 'tasks', { title: 'rütbeli', ranks });
+  const edit = (id, d) => call('ada', 'PATCH', `tasks/${id}`, { title: 'rütbeli', ...d });
+  const T = async (id) => (await state('ada')).tasks.find((t) => t.id === id);
+  for (const bad of [[aday], [999], ['1'], 'x', [null]]) assert.equal((await mk(bad)).s, 400);
+  const id = (await mk([sorumlu])).b.id;
+  assert.deepEqual((await T(id)).ranks, [sorumlu]);
+  assert.equal(await act('can', id, 'take'), 403);
+  assert.equal(await act('ada', id, 'take'), 403);
+  assert.ok(!(await state('can')).notifs.some((n) => n.task_id === id));
+  // İkinci rütbe eklenince yalnızca yeni uygun olanlara haber gider.
+  assert.equal((await edit(id, { ranks: [sorumlu, uye, uye] })).s, 200);
+  assert.ok((await state('can')).notifs.some((n) => n.task_id === id && n.kind === 'open'));
+  assert.equal(await act('can', id, 'take'), 200);
+  // rütbe göndermeyen eski istemci kısıtı silmez
+  await edit(id, {}); assert.deepEqual((await T(id)).ranks, [uye, sorumlu].sort((a, b) => a - b));
+  // kısıt daralınca görev ortaya döner
+  await edit(id, { ranks: [sorumlu] }); assert.equal((await T(id)).status, 'open');
+  assert.ok((await state('can')).notifs.some((n) => n.task_id === id && n.kind === 'released'));
+  // üyenin rütbesi değişince de; kısıtsız görevi kalır
+  await edit(id, { ranks: [uye] }); await act('can', id, 'take'); const free = await add('ada', 'serbest'); await act('can', free, 'take');
+  const can = (await state('can')).me.id;
+  assert.equal((await call('ada', 'PATCH', `users/${can}`, { rank_id: sorumlu })).s, 200);
+  assert.equal((await T(id)).status, 'open'); assert.equal((await T(free)).status, 'taken');
+  await call('ada', 'PATCH', `users/${can}`, { rank_id: uye });
+  // öneride seçilen rütbe onaydan sonra da geçerli
+  const s = (await mk([sorumlu], 'oya')).b.id; await act('ada', s, 'approve'); assert.equal(await act('can', s, 'take'), 403);
+  // rütbe bitmemiş görevdeyken silinemez; silindikten sonra eski görev herkese açılmaz
+  await call('ada', 'POST', 'ranks', { name: 'Geçici', can_take: true }); const g = await rank_('Geçici');
+  await edit(id, { ranks: [uye, g] }); assert.equal((await call('ada', 'DELETE', `ranks/${g}`)).s, 409);
+  await act('can', id, 'take'); await edit(id, { ranks: [uye, g] }); await act('can', id, 'done');
+  assert.equal((await call('ada', 'DELETE', `ranks/${g}`)).s, 200); assert.deepEqual((await T(id)).ranks, [uye, g]);
+  assert.ok((await call('ada', 'GET', 'backup')).b.tables.task_ranks.length >= 3);
+});
 test('mesajlar ve okunmamış sayısı', async () => {
   await call('can', 'POST', 'messages', { body: '<b>selam</b>' });
   const s = await state('ece'); assert.equal(s.unread, 1); assert.equal((await state('can')).unread, 0);

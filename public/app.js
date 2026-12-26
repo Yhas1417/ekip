@@ -34,6 +34,8 @@ const LABEL = { suggested: 'Öneri', open: 'Ortada', taken: 'Yapılıyor', done:
 const user = (id) => S.users.find((u) => u.id === id);
 const nameOf = (id) => user(id)?.name || 'Bilinmeyen';
 const outranks = (level) => S.me.can_manage && (S.me.level === 1 || level > S.me.level);
+const fits = (t) => S.me.can_take && (!t.ranks.length || t.ranks.includes(S.me.rank_id));
+const rankNames = (t) => t.ranks.map((id) => S.ranks.find((r) => r.id === id)?.name || 'Silinmiş rütbe').join(', ');
 const taskOf = (id) => S.tasks.find((t) => t.id === id);
 const kidsOf = (id) => S.tasks.filter((t) => t.parent_id === id);
 const when = (ms) => {
@@ -191,7 +193,7 @@ function progress(id) {
   return n ? `${d}/${n} alt görev bitti` : '';
 }
 function quick(t) {
-  if (t.status === 'open' && S.me.can_take) return btn('Görevi al', () => act(() => post(`tasks/${t.id}/take`)), 'main');
+  if (t.status === 'open' && fits(t)) return btn('Görevi al', () => act(() => post(`tasks/${t.id}/take`)), 'main');
   if (t.status === 'taken' && t.assignee === S.me.id) return btn('Bitirdim', () => finish(t), 'main');
   if (t.status === 'suggested' && S.me.can_publish) return btn('Onayla', () => act(() => post(`tasks/${t.id}/approve`)));
   return null;
@@ -201,7 +203,7 @@ function taskRow(t, depth, tree) {
   const kids = tree ? kidsOf(t.id) : [];
   const late = t.due && t.due < today() && ['open', 'taken'].includes(t.status);
   const info = [tree ? '' : pathOf(t), t.assignee ? nameOf(t.assignee) : t.status === 'suggested' ? 'Öneren: ' + nameOf(t.created_by) : '',
-    progress(t.id), t.msgs ? t.msgs + ' mesaj' : ''].filter(Boolean).join(' · ');
+    ['suggested', 'open'].includes(t.status) && t.ranks.length ? 'Yalnızca ' + rankNames(t) : '', progress(t.id), t.msgs ? t.msgs + ' mesaj' : ''].filter(Boolean).join(' · ');
   const row = h('div', { class: 'task ' + t.status },
     tree && (kids.length ? h('button', { class: 'fold', type: 'button', 'aria-expanded': String(!folded.has(t.id)), 'aria-label': t.title + ' alt görevleri',
       onclick: () => { folded.has(t.id) ? folded.delete(t.id) : folded.add(t.id); drawTasks(); } }, folded.has(t.id) ? '▸' : '▾') : h('span', { class: 'fold' })),
@@ -229,7 +231,7 @@ function drawTasks() {
     const test = FILTERS.find((f) => f[0] === filter)[2];
     const list = S.tasks.filter((t) => test(t) && (!find || (t.title + ' ' + t.description).toLocaleLowerCase('tr').includes(find)));
     if (filter === 'biten') list.sort((a, b) => (b.done_at || b.created_at) - (a.done_at || a.created_at));
-    else list.sort((a, b) => b.urgent - a.urgent || (a.due || '9').localeCompare(b.due || '9') || a.id - b.id);
+    else list.sort((a, b) => (filter === 'ortada' && !!fits(b) - !!fits(a)) || b.urgent - a.urgent || (a.due || '9').localeCompare(b.due || '9') || a.id - b.id);
     rows.push(...list.map((t) => taskRow(t, 0, false)));
   }
   $('tasks').replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' },
@@ -246,14 +248,20 @@ function editTask(t, parentId) {
   const parent = h('select', { name: 'parent_id', id: 'f-parent' }, h('option', { value: '' }, 'Yok, ana görev'));
   (function walk(id, depth) { for (const p of kidsOf(id)) { if (fits(p)) parent.append(h('option', { value: p.id }, '\u2003'.repeat(depth) + p.title)); walk(p.id, depth + 1); } })(null, 0);
   parent.value = cur ?? '';
+  // Yeni alt görev, üst görevin rütbeleriyle başlar.
+  const chosen = t ? t.ranks : taskOf(cur)?.ranks || [];
+  const options = [...S.ranks.filter((r) => r.can_take || t?.ranks.includes(r.id)), ...(t?.ranks || []).filter((id) => !S.ranks.some((r) => r.id === id)).map((id) => ({ id, name: 'Silinmiş rütbe' }))];
   const d = dialog(t ? 'Görevi düzenle' : S.me.can_publish ? 'Görev ekle' : 'Görev öner',
     !t && !S.me.can_publish && h('p', { class: 'soft' }, 'Önerin, görev atma yetkisi olan biri onaylayınca ortaya düşer.'),
     form([field('Başlık', 'title', { required: true, maxlength: 200, value: t?.title || '' }),
       field('Açıklama', 'description', { rows: 4, maxlength: 5000, value: t?.description || '' }, 'textarea'),
       h('label', {}, 'Üst görev', parent),
-      field('Son gün', 'due', { type: 'date', value: t?.due || '' }), check('Acil', 'urgent', !!t?.urgent)],
+      field('Son gün', 'due', { type: 'date', value: t?.due || '' }), check('Acil', 'urgent', !!t?.urgent),
+      h('fieldset', {}, h('legend', {}, 'Kimler yapabilsin?'), h('p', { class: 'soft' }, 'Hiçbirini seçmezsen görev alma yetkisi olan herkes yapabilir.'),
+        h('div', { class: 'row picks' }, options.map((r) => check(r.name, 'rank_' + r.id, chosen.includes(r.id)))))],
     t ? 'Kaydet' : S.me.can_publish ? 'Ortaya at' : 'Öner', async (v) => {
       v.parent_id = v.parent_id ? Number(v.parent_id) : null;
+      v.ranks = options.filter((r) => v['rank_' + r.id]).map((r) => r.id);
       await (t ? api('PATCH', 'tasks/' + t.id, v) : post('tasks', v));
       d.close(); refresh();
       if (!t) toast(S.me.can_publish ? 'Görev ortaya atıldı.' : 'Önerin gönderildi.');
@@ -276,6 +284,8 @@ function showTask(id) {
       h('div', { class: 'row' }, h('span', { class: 'tag ' + t.status }, LABEL[t.status]), t.urgent ? h('span', { class: 'late' }, 'Acil') : null,
         t.due && h('span', {}, 'Son gün: ' + dueText(t.due)), t.assignee && h('span', {}, (t.status === 'done' ? 'Yapan: ' : 'Üstlenen: ') + nameOf(t.assignee)),
         h('span', { class: 'soft' }, `${nameOf(t.created_by)}, ${when(t.created_at)}`)),
+      t.ranks.length ? h('p', {}, h('b', {}, 'Yapabilecek rütbeler: '), rankNames(t)) : null,
+      t.status === 'open' && S.me.can_take && !fits(t) && h('p', { class: 'soft' }, 'Bu görev senin rütbene atanmamış.'),
       t.description && h('p', { class: 'text' }, t.description),
       t.note && h('div', { class: 'said' }, h('h3', {}, t.status === 'done' ? 'Bitirme notu' : t.status === 'rejected' ? 'Ret nedeni' : 'Geri gönderme notu'), h('p', { class: 'text' }, t.note)),
       h('div', { class: 'row' }, quick(t),
@@ -297,7 +307,7 @@ function showTask(id) {
 }
 
 // --- Bildirimler ---
-const SAY = { open: 'ortaya yeni görev attı', suggested: 'görev önerdi', approved: 'önerini onayladı', rejected: 'önerini reddetti', taken: 'görevi üstlendi', dropped: 'görevi ortaya geri bıraktı', done: 'görevi bitirdi', reopened: 'görevi geri gönderdi', message: 'göreve mesaj yazdı' };
+const SAY = { open: 'ortaya yeni görev attı', suggested: 'görev önerdi', approved: 'önerini onayladı', rejected: 'önerini reddetti', taken: 'görevi üstlendi', dropped: 'görevi ortaya geri bıraktı', released: 'rütbeleri değiştirdi, görev senden ortaya döndü', done: 'görevi bitirdi', reopened: 'görevi geri gönderdi', message: 'göreve mesaj yazdı' };
 const sayNotif = (n) => `${nameOf(n.actor)} ${SAY[n.kind]}: ${taskOf(n.task_id)?.title || ''}`;
 function drawNotifs() {
   $('notifs').replaceChildren(...(S.notifs.length ? [

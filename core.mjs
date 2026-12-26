@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_by INTEGER NOT NULL REFERENCES users(id), assignee INTEGER REFERENCES users(id),
   note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, taken_at INTEGER, done_at INTEGER);
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_id);
+-- Kaydı olmayan görev herkese açıktır. rank_id bilerek yabancı anahtar değil:
+-- rütbe silinirse kısıt kalkıp görev herkese açılmasın.
+CREATE TABLE IF NOT EXISTS task_ranks (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, rank_id INTEGER NOT NULL, PRIMARY KEY (task_id, rank_id));
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
@@ -48,6 +52,7 @@ const BACKUP = {
   ranks: ['id', 'name', 'level', 'can_publish', 'can_take', 'can_manage'],
   users: ['id', 'username', 'name', 'pass', 'rank_id', 'active', 'last_read', 'created_at'],
   tasks: ['id', 'parent_id', 'title', 'description', 'due', 'urgent', 'status', 'created_by', 'assignee', 'note', 'created_at', 'taken_at', 'done_at'],
+  task_ranks: ['task_id', 'rank_id'],
   messages: ['id', 'task_id', 'user_id', 'body', 'created_at'],
   notifs: ['id', 'user_id', 'actor', 'kind', 'task_id', 'text', 'seen', 'created_at'],
 };
@@ -157,6 +162,24 @@ function checkParent(parentId, status) {
 }
 const SUBTREE = `WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT t.id FROM tasks t JOIN sub ON t.parent_id=sub.id)`;
 
+const ranksOf = (id) => all('SELECT rank_id FROM task_ranks WHERE task_id=? ORDER BY rank_id', id).map((r) => r.rank_id);
+const fits = (u, ranks) => !!u.can_take && (!ranks.length || ranks.includes(u.rank_id));
+const takers = (id) => { const r = ranksOf(id); return all('SELECT id,rank_id,can_take FROM members WHERE active=1 AND can_take=1').filter((u) => fits(u, r)).map((u) => u.id); };
+function setRanks(id, list) {
+  const old = ranksOf(id);
+  need(Array.isArray(list) && list.length <= 50 && list.every(validId), 400, 'Rütbe seçimi geçersiz.');
+  for (const r of new Set(list)) if (!old.includes(r))
+    need(get('SELECT 1 x FROM ranks WHERE id=? AND can_take=1', r), 400, 'Seçilen rütbe yok ya da görev alma yetkisi yok.');
+  run('DELETE FROM task_ranks WHERE task_id=?', id);
+  for (const r of new Set(list)) run('INSERT INTO task_ranks VALUES (?,?)', id, r);
+}
+// Üstlenen kişinin rütbesi artık göreve uymuyorsa görev ortaya döner.
+function releaseMisfit(me, t) {
+  if (t.status !== 'taken' || fits(get('SELECT * FROM members WHERE id=?', t.assignee), ranksOf(t.id))) return;
+  run("UPDATE tasks SET status='open',assignee=NULL,taken_at=NULL WHERE id=?", t.id);
+  notify([t.assignee], me, 'released', t, '');
+}
+
 function createTask(me, b) {
   const status = me.can_publish ? 'open' : 'suggested';
   const parent = b.parent_id ?? null;
@@ -165,7 +188,8 @@ function createTask(me, b) {
   const r = run('INSERT INTO tasks (parent_id,title,description,due,urgent,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)',
     parent, title, text(b.description, 5000, 'Açıklama', false), dueDate(b.due), flag(b.urgent), status, me.id, Date.now());
   const t = task(r);
-  if (status === 'open') notify(withPerm('can_take'), me, 'open', t, '');
+  setRanks(t.id, b.ranks ?? []);
+  if (status === 'open') notify(takers(t.id), me, 'open', t, '');
   else notify(withPerm('can_publish'), me, 'suggested', t, '');
   return { id: t.id, status };
 }
@@ -180,6 +204,11 @@ function editTask(me, t, b) {
   }
   run('UPDATE tasks SET title=?,description=?,due=?,urgent=?,parent_id=? WHERE id=?', text(b.title, 200, 'Başlık'),
     text(b.description, 5000, 'Açıklama', false), dueDate(b.due), flag(b.urgent), parent, t.id);
+  if (b.ranks === undefined) return;
+  const before = takers(t.id);
+  setRanks(t.id, b.ranks);
+  releaseMisfit(me, t);
+  if (task(t.id).status === 'open') notify(takers(t.id).filter((id) => !before.includes(id)), me, 'open', t, '');
 }
 
 const actions = {
@@ -189,7 +218,7 @@ const actions = {
     checkParent(t.parent_id, 'open');
     run("UPDATE tasks SET status='open',note='' WHERE id=?", t.id);
     notify([t.created_by], me, 'approved', t, '');
-    notify(withPerm('can_take').filter((id) => id !== t.created_by), me, 'open', t, '');
+    notify(takers(t.id).filter((id) => id !== t.created_by), me, 'open', t, '');
   },
   reject(me, t, b) {
     need(me.can_publish, 403, 'Öneri reddetme yetkin yok.');
@@ -202,6 +231,7 @@ const actions = {
   },
   take(me, t) {
     need(me.can_take, 403, 'Görev alma yetkin yok.');
+    need(fits(me, ranksOf(t.id)), 403, 'Bu görev senin rütbene atanmamış.');
     need(t.status === 'open', 409, 'Bu görev artık ortada değil; başkası almış olabilir.');
     run("UPDATE tasks SET status='taken',assignee=?,taken_at=? WHERE id=?", me.id, Date.now(), t.id);
     notify([t.created_by], me, 'taken', t, '');
@@ -224,8 +254,8 @@ const actions = {
     need(me.can_publish, 403, 'Görevi yeniden açma yetkin yok.');
     need(t.status === 'done', 409, 'Bu görev tamamlanmış değil.');
     checkParent(t.parent_id, 'open');
-    const a = get('SELECT active,can_take FROM members WHERE id=?', t.assignee);
-    const keep = a && a.active && a.can_take;
+    const a = get('SELECT active,can_take,rank_id FROM members WHERE id=?', t.assignee);
+    const keep = a && a.active && fits(a, ranksOf(t.id));
     run('UPDATE tasks SET status=?,assignee=?,done_at=NULL,note=? WHERE id=?',
       keep ? 'taken' : 'open', keep ? t.assignee : null, text(b.note, 2000, 'Not', false), t.id);
     notify([t.assignee], me, 'reopened', t, (b.note || '').trim());
@@ -238,11 +268,16 @@ const pub = (u) => ({ id: u.id, username: u.username, name: u.name, active: !!u.
 const setting = (k) => get('SELECT value FROM settings WHERE key=?', k)?.value;
 const hasUsers = () => !!get('SELECT 1 x FROM users LIMIT 1');
 
+function withRanks(tasks) {
+  const map = new Map(tasks.map((t) => [t.id, { ...t, ranks: [] }]));
+  for (const r of all('SELECT * FROM task_ranks')) map.get(r.task_id)?.ranks.push(r.rank_id);
+  return [...map.values()];
+}
 // Herkese aynı giden kısım; bir yazma olana kadar bellekte tutulur ki her üye bütün tabloları yeniden okutmasın.
 const sharedState = () => (shared ??= {
   users: all('SELECT * FROM members ORDER BY level, name').map(pub),
   ranks: all('SELECT r.*, (SELECT count(*) FROM users u WHERE u.rank_id=r.id) people FROM ranks r ORDER BY level'),
-  tasks: all('SELECT t.*, (SELECT count(*) FROM messages m WHERE m.task_id=t.id) msgs FROM tasks t ORDER BY t.id'),
+  tasks: withRanks(all('SELECT t.*, (SELECT count(*) FROM messages m WHERE m.task_id=t.id) msgs FROM tasks t ORDER BY t.id')),
 });
 function state(me) {
   const notifs = all('SELECT * FROM notifs WHERE user_id=? ORDER BY id DESC LIMIT 60', me.id);
@@ -299,7 +334,7 @@ const open = {
     try {
       tx(() => {
         run('DELETE FROM ranks');
-        for (const [table, cols] of Object.entries(BACKUP)) for (const row of b.backup.tables[table])
+        for (const [table, cols] of Object.entries(BACKUP)) for (const row of b.backup.tables[table] ?? [])
           run(`INSERT INTO ${table} (${cols}) VALUES (${cols.map(() => '?')})`, ...cols.map((c) => row[c] ?? null));
         need(get('SELECT 1 x FROM members WHERE active=1 AND level=1'), 400, 'Yedekte açık bir Lider hesabı yok.');
       });
@@ -439,6 +474,8 @@ const secured = {
     tx(() => {
       run('UPDATE users SET rank_id=?,active=? WHERE id=?', b.rank_id ?? u.rank_id, active, id);
       need(get('SELECT 1 x FROM members WHERE active=1 AND level=1'), 409, 'En üst rütbede en az bir kişi kalmalı.');
+      if (active && b.rank_id !== undefined && b.rank_id !== u.rank_id)
+        for (const t of all("SELECT t.* FROM tasks t WHERE t.status='taken' AND t.assignee=? AND EXISTS (SELECT 1 FROM task_ranks r WHERE r.task_id=t.id)", id)) releaseMisfit(me, t);
       if (u.active && !active) {
         quiet('DELETE FROM sessions WHERE user_id=?', id);
         run("UPDATE tasks SET status='open',assignee=NULL,taken_at=NULL WHERE status='taken' AND assignee=?", id);
@@ -479,6 +516,7 @@ const secured = {
     lead(me);
     need(rankOf(id).level > 1, 409, 'En üst rütbe silinemez.');
     need(!get('SELECT 1 x FROM users WHERE rank_id=?', id), 409, 'Bu rütbede üyeler var. Önce onlara başka rütbe ver (kapalı hesaplar dahil).');
+    need(!get("SELECT 1 x FROM task_ranks r JOIN tasks t ON t.id=r.task_id WHERE r.rank_id=? AND t.status IN ('suggested','open','taken')", id), 409, 'Bu rütbeye atanmış, bitmemiş görevler var. Önce o görevleri başka rütbeye ata.');
     run('DELETE FROM ranks WHERE id=?', id);
     live.broadcast();
   },

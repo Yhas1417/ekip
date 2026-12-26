@@ -41,6 +41,8 @@ Hazır rütbeler, üstten alta:
 - Yöneten kişi yalnızca kendinden düşük rütbedekileri yönetir, onlara kendinden düşük rütbe verir.
 - **Ekip > Rütbeler** bölümünde Lider rütbe ekler, adını ve yetkilerini değiştirir, sıralar, siler.
 
+Görev eklerken bir ya da daha fazla rütbe seçilirse görevi yalnızca o rütbedekiler alabilir; bu, Lider için de geçerlidir. Seçilmezse görev alma yetkisi olan herkese açıktır.
+
 Alt görevler bitmeden üst görev bitirilemez.
 
 ## Farklı yerlerden kullanım (sunucu)
