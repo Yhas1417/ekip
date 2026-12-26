@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Cloudflare panelindeki Worker adı da "ekip" olmalı.
+  "name": "ekip",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Panelden girilen değişkenler yeni sürümde silinmesin.
+  "keep_vars": true,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "durable_objects": { "bindings": [{ "name": "MEYDAN", "class_name": "Meydan" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Meydan"] }],
+  "observability": { "enabled": true }
+}

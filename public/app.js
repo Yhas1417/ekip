@@ -81,6 +81,22 @@ function ask(title, text, label, action, noteLabel, cls = 'main') {
 async function act(fn) { try { await fn(); await refresh(); } catch (e) { toast(e.message); refresh(); } }
 
 // --- Giriş, kurulum, davet ---
+const setupCode = (info) => field(info.recover ? 'Kurulum kodu (Cloudflare’deki KURULUM_KODU)' : 'Kurulum kodu (programın penceresinde yazıyor)', 'code', { type: 'password', required: true, autocomplete: 'off', id: 'f-code' });
+function restore(info) {
+  const file = h('input', { type: 'file', accept: '.json,application/json', required: true, id: 'f-file' });
+  const d = dialog('Yedekten geri yükle', h('p', {}, 'Hesaplar, görevler ve mesajlar yedekteki haline döner. Sonra eski kullanıcı adın ve parolanla giriş yaparsın.'),
+    form([h('label', {}, 'Yedek dosyası', file), setupCode(info)], 'Geri yükle', async (v) => {
+      let backup;
+      try { backup = JSON.parse(await file.files[0].text()); } catch { throw new Error('Bu dosya okunamadı.'); }
+      await post('restore', { code: v.code, backup });
+      d.close(); toast('Yedek yüklendi. Giriş yapabilirsin.'); gate();
+    }));
+}
+function recover(info) {
+  const d = dialog('Lider parolasını sıfırla', form([field('Lider kullanıcı adı', 'username', { required: true, autocapitalize: 'none', id: 'f-lider' }),
+    field('Yeni parola (en az 8 karakter)', 'password', { type: 'password', required: true, autocomplete: 'new-password', id: 'f-yeni' }), setupCode(info)],
+  'Parolayı değiştir', async (v) => { await post('recover', v); d.close(); start(); }));
+}
 async function gate() {
   const info = await api('GET', 'info');
   const code = /^#davet=([\w-]+)$/.exec(location.hash)?.[1];
@@ -92,12 +108,12 @@ async function gate() {
   let box;
   if (info.setup) box = [h('h1', {}, 'Ekibini kur'), h('p', {}, 'İlk hesap Lider olur. Ekibi sonra davet edersin.'),
     form([field('Ekip adı', 'team', { required: true, maxlength: 60 }), name, who, pass('new-password'),
-      field('Kurulum kodu (programın penceresinde yazıyor)', 'code', { required: true, autocomplete: 'off' })], 'Kurulumu bitir', enter('setup'))];
+      setupCode(info)], 'Kurulumu bitir', enter('setup')), btn('Yedekten geri yükle', () => restore(info), 'quiet')];
   else if (code) box = [h('h1', {}, info.team), h('p', {}, 'Ekibe katılmak için hesabını oluştur.'),
     form([name, who, pass('new-password')], 'Ekibe katıl', enter('join', { code })),
     btn('Zaten hesabım var', () => { history.replaceState(null, '', '/'); gate(); }, 'quiet')];
   else box = [h('h1', {}, info.team), form([who, pass('current-password')], 'Giriş yap', enter('login')),
-    h('p', { class: 'soft' }, 'Hesabın yoksa yöneticinden davet bağlantısı iste.')];
+    h('p', { class: 'soft' }, 'Hesabın yoksa ya da parolanı unuttuysan yöneticine yaz.'), info.recover && btn('Lider parolasını sıfırla', () => recover(info), 'quiet')];
   $('gate').replaceChildren(h('div', {}, box));
 }
 
@@ -282,7 +298,7 @@ function showTask(id) {
 
 // --- Bildirimler ---
 const SAY = { open: 'ortaya yeni görev attı', suggested: 'görev önerdi', approved: 'önerini onayladı', rejected: 'önerini reddetti', taken: 'görevi üstlendi', dropped: 'görevi ortaya geri bıraktı', done: 'görevi bitirdi', reopened: 'görevi geri gönderdi', message: 'göreve mesaj yazdı' };
-const sayNotif = (n) => `${nameOf(n.actor)} ${SAY[n.kind]}: ${n.title}`;
+const sayNotif = (n) => `${nameOf(n.actor)} ${SAY[n.kind]}: ${taskOf(n.task_id)?.title || ''}`;
 function drawNotifs() {
   $('notifs').replaceChildren(...(S.notifs.length ? [
     S.unseen ? h('div', { class: 'bar' }, btn('Hepsini okundu say', () => act(() => post('read', { notif: S.notifs[0].id })))) : '',
@@ -389,6 +405,7 @@ $('invite').onclick = () => {
 $('account').onclick = () => {
   const d = dialog(S.me.name, h('h3', {}, 'Parolanı değiştir'), form([field('Mevcut parola', 'old', { type: 'password', required: true, autocomplete: 'current-password' }),
     field('Yeni parola (en az 8 karakter)', 'password', { type: 'password', required: true, autocomplete: 'new-password' })], 'Değiştir', async (v) => { await post('password', v); d.close(); toast('Parolan değişti.'); }),
+  S.me.level === 1 && h('div', { class: 'stack' }, h('h3', {}, 'Yedek'), h('p', { class: 'soft' }, 'Bütün görev, mesaj ve hesaplar bu dosyada olur; güvenli bir yerde sakla.'), h('div', {}, h('a', { class: 'button', href: '/api/backup', download: true }, 'Yedek indir'))),
   h('div', {}, btn('Çıkış yap', async () => { try { await post('logout'); location.reload(); } catch (e) { toast(e.message); } })));
 };
 addEventListener('hashchange', () => { if (S) route(); else gate(); });
@@ -404,10 +421,29 @@ async function start() {
   route();
   await refresh();
   chat.load(true);
-  const es = new EventSource('/api/events');
   let timer;
-  es.onmessage = () => { clearTimeout(timer); timer = setTimeout(() => refresh().catch(() => {}), 60); };
-  es.onopen = () => { $('offline').hidden = true; refresh().catch(() => {}); };
-  es.onerror = () => { $('offline').hidden = false; if (es.readyState === 2) refresh().catch(() => {}); };
+  const changed = () => { clearTimeout(timer); timer = setTimeout(() => refresh().catch(() => {}), 60); };
+  const up = () => { $('offline').hidden = true; refresh().catch(() => {}); };
+  const down = () => { $('offline').hidden = false; };
+  if (S.live === 'ws') return listen(changed, up, down);
+  const es = new EventSource('/api/events');
+  es.onmessage = changed; es.onopen = up;
+  es.onerror = () => { down(); if (es.readyState === 2) refresh().catch(() => {}); };
+}
+// WebSocket kendiliğinden yeniden bağlanmaz; artan aralıklarla dener.
+function listen(changed, up, down) {
+  let wait = 1000;
+  (function connect() {
+    const ws = new WebSocket(location.origin.replace('http', 'ws') + '/api/events');
+    let alive = true;
+    const ping = setInterval(() => { if (!alive) return ws.close(); if (ws.readyState === 1) { alive = false; ws.send('ping'); } }, 40000);
+    ws.onopen = () => { wait = 1000; up(); };
+    ws.onmessage = (e) => { alive = true; if (e.data !== 'pong') changed(); };
+    ws.onclose = (e) => {
+      clearInterval(ping); down();
+      if (e.code === 4001) return refresh().catch(() => {});
+      setTimeout(connect, wait + Math.random() * 1000); wait = Math.min(wait * 2, 60000);
+    };
+  })();
 }
 start().catch(() => { $('gate').hidden = false; $('gate').replaceChildren(h('div', {}, h('h1', {}, 'Sunucuya ulaşılamadı'), btn('Yeniden dene', () => location.reload(), 'main'))); });

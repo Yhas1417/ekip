@@ -2,7 +2,21 @@
 
 Ekip görev havuzu: görevler ortaya atılır, yetkisi olan alır, bitince bildirir.
 
-## Başlatma
+## Cloudflare'e kurulum (önerilen)
+
+Sunucu gerekmez; ücretsiz planda çalışır. Kod Workers'ta, veriler Durable Object içindeki SQLite veritabanında durur.
+
+1. [Cloudflare paneli](https://dash.cloudflare.com) > **Workers & Pages** > **Create application** > **GitHub** > `ekip` deposu.
+2. Proje adı `ekip` olsun. Build command boş, deploy command `npx wrangler deploy`. **Save and Deploy**.
+3. **Settings > Variables and Secrets > Add**: tür **Secret**, ad `KURULUM_KODU`, değer en az 12 karakterlik, tahmin edilemez bir kod. **Deploy**.
+4. **Settings > Domains & Routes > Add > Custom Domain**: örneğin `gorev.alanadin.com`.
+5. Adresi aç, kurulum koduyla Lider hesabını oluştur, **Ekip > Davet et** ile ekibi çağır.
+
+`main` dalına gelen her değişiklik kendiliğinden yayınlanır; veriler korunur.
+`KURULUM_KODU` Lider parolasını da sıfırlayabilir: kimseyle paylaşma.
+Ücretsiz planın günlük sınırları 00.00 UTC'de (Türkiye'de 03.00) yenilenir; sınır dolarsa site o saate kadar açılmaz.
+
+## Kendi bilgisayarında çalıştırma
 
 1. [nodejs.org](https://nodejs.org) adresinden Node.js LTS kur (22.13 veya üstü). Başka kurulum gerekmez.
 2. Windows'ta `baslat.bat` dosyasına çift tıkla. Mac/Linux'ta bu klasörde `npm start` çalıştır.
@@ -48,7 +62,8 @@ Ayarlar: `PORT` (3000), `DATA_DIR` (`data`), `TRUST_PROXY` (vekil arkasında `1`
 
 ## Yedek ve parola
 
+- **Yedek indir:** Lider, sağ üstte adına tıklayıp bütün veriyi tek dosya olarak indirir. Boş bir kurulumun ilk ekranındaki **Yedekten geri yükle** ile geri yüklenir; bilgisayardan Cloudflare'e taşımak için de bu kullanılır.
 - Kendi bilgisayarında bütün veri `data` klasöründedir. Yedek için programı kapatıp klasörü kopyala.
-- Lider parolası unutulursa: `node server.js --parola kullaniciadi`
+- Lider parolası unutulursa: Cloudflare'de giriş ekranındaki **Lider parolasını sıfırla** düğmesini, bilgisayarda `node server.js --parola kullaniciadi` komutunu kullan.
 
-Test: `npm test`
+Geliştirme: `npm install`, `npm test` (Node), `HEDEF=cf npm test` (Cloudflare). Kurallar `core.mjs` dosyasında ortaktır.

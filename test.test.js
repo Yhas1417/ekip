@@ -1,9 +1,12 @@
-'use strict';
-const { test, before, after } = require('node:test');
-const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const PORT = 3977, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meydan-'));
+// Varsayılan olarak Node sürümünü, HEDEF=cf ile Cloudflare Workers sürümünü (yerel wrangler) dener.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const CF = process.env.HEDEF === 'cf';
+const PORT = CF ? 3978 : 3977, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meydan-'));
 let proc, code; const who = {};
 async function call(name, method, url, data, raw = {}) {
   const r = await fetch(`http://localhost:${PORT}/api/${url}`, { method, headers: { 'Content-Type': 'application/json', Cookie: who[name] || '', ...raw }, body: method === 'GET' ? undefined : JSON.stringify(data || {}) });
@@ -16,8 +19,20 @@ const act = async (n, id, a, d) => (await call(n, 'POST', `tasks/${id}/${a}`, d)
 const status = async (id) => (await state('ada')).tasks.find((t) => t.id === id)?.status;
 const rank_ = async (name) => (await state('ada')).ranks.find((r) => r.name === name)?.id;
 before(async () => {
-  proc = spawn(process.execPath, ['server.js'], { cwd: __dirname, env: { ...process.env, PORT, DATA_DIR: dir, TRUST_PROXY: '1' } });
-  code = await new Promise((ok) => { let s = ''; proc.stdout.on('data', (d) => { s += d; const m = /kodu:\s+(\w+)/.exec(s); if (m) ok(m[1]); }); });
+  const cwd = import.meta.dirname;
+  if (CF) {
+    code = 'cf-deneme-kodu-123';
+    proc = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--port', PORT, '--persist-to', dir, '--var', 'KURULUM_KODU:' + code], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+    let log = ''; for (const s of [proc.stdout, proc.stderr]) s.on('data', (d) => { log += d; });
+    for (let i = 0; ; i++) {
+      if (await fetch(`http://localhost:${PORT}/api/info`).then((r) => r.ok, () => false)) break;
+      if (i > 80) throw new Error(log);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  } else {
+    proc = spawn(process.execPath, ['server.js'], { cwd, env: { ...process.env, PORT, DATA_DIR: dir, TRUST_PROXY: '1' } });
+    code = await new Promise((ok) => { let s = ''; proc.stdout.on('data', (d) => { s += d; const m = /kodu:\s+(\w+)/.exec(s); if (m) ok(m[1]); }); });
+  }
   const p = { password: 'gizli-parola' };
   assert.equal((await call('ada', 'POST', 'setup', { ...p, team: 'Ekip', name: 'Ada', username: 'ada', code: 'x' })).s, 403);
   assert.equal((await call('ada', 'POST', 'setup', { ...p, team: 'Ekip', name: 'Ada', username: 'ada', code })).s, 200);
@@ -26,7 +41,7 @@ before(async () => {
     assert.equal((await call(u, 'POST', 'join', { ...p, name: u, username: u, code: i.b.code, rank_id: 1 })).s, 200);
   }
 });
-after(() => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+after(() => { if (CF) process.kill(-proc.pid); else proc.kill(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
 
 test('davetle katılan kendine yetki veremez', async () => {
   const me = (await state('can')).me;
@@ -122,8 +137,36 @@ test('bozuk girdiler ve deneme sınırı', async () => {
   assert.equal(last, 429);
 });
 test('vekil arkasında deneme sınırı kişiye özeldir', async () => {
-  const join = async (ip) => (await call('', 'POST', 'join', { code: 'yok' }, { 'X-Forwarded-For': '9.9.9.9, ' + ip })).s;
+  const join = async (ip) => (await call('', 'POST', 'join', { code: 'yok' }, { 'X-Forwarded-For': '9.9.9.9, ' + ip, 'CF-Connecting-IP': ip })).s;
   let last; for (let i = 0; i < 11; i++) last = await join('10.0.0.1');
   assert.equal(last, 429);
   assert.equal(await join('10.0.0.2'), 403);
+});
+test('canlı bağlantı: değişiklik duyurulur, oturumsuz ve başka siteden bağlanılamaz', async () => {
+  const url = `http://localhost:${PORT}/api/events`;
+  assert.equal((await fetch(url)).status, 401);
+  if (!CF) {
+    const ac = new AbortController(), r = await fetch(url, { headers: { Cookie: who.can }, signal: ac.signal }), rd = r.body.getReader();
+    await rd.read(); await add('ada', 'canlı');
+    assert.match(Buffer.from((await rd.read()).value).toString(), /degisti/); ac.abort(); return;
+  }
+  const { WebSocket } = await import('undici').catch(() => globalThis);
+  const conn = (origin) => new Promise((ok) => { const ws = new WebSocket(url.replace('http', 'ws'), { headers: { Cookie: who.can, Origin: origin } }); ws.onopen = () => ok(ws); ws.onerror = () => ok(null); });
+  assert.equal(await conn('http://kotu.example'), null);
+  const ws = await conn(`http://localhost:${PORT}`); assert.ok(ws);
+  const next = () => new Promise((ok) => { ws.onmessage = (e) => ok(e.data); });
+  let m = next(); ws.send('ping'); assert.equal(await m, 'pong');
+  m = next(); await add('ada', 'canlı'); assert.equal(await m, 'degisti');
+  const closed = new Promise((ok) => { ws.onclose = (e) => ok(e.code); });
+  await call('ada', 'POST', `users/${(await state('can')).me.id}/password`, { password: 'yeni-parola' });
+  assert.equal(await closed, 4001);
+});
+test('yedek yalnızca Lider tarafından alınır; dolu kuruluma yüklenemez', async () => {
+  assert.equal((await call('oya', 'GET', 'backup')).s, 403);
+  const { b } = await call('ada', 'GET', 'backup');
+  assert.ok(b.tables.tasks.length && b.tables.users.length === 4 && !b.tables.sessions);
+  assert.equal((await call('', 'POST', 'restore', { code, backup: b })).s, 409);
+  const r = await call('kurtar', 'POST', 'recover', { code, username: 'ada', password: 'yepyeni-parola' });
+  assert.equal(r.s, CF ? 200 : 404);
+  if (CF) { assert.equal((await call('ada', 'GET', 'state')).s, 401); assert.equal((await state('kurtar')).me.level, 1); }
 });
